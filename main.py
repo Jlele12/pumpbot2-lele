@@ -159,6 +159,7 @@ def on_batch(state, batch):
         curve = state.curves.get(mint)
         if curve is None or curve.complete:
             continue
+        price = curve_price(curve)
         lam = int(e.get("sol_amount", 0) or 0)
         is_buy = e.get("is_buy")
         v = vol.get(mint)
