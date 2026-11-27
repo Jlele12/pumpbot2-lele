@@ -35,14 +35,14 @@ FRESH_SLOTS = 40                     # enter only this soon after the coin's fir
 MIN_BUYS = 2                         # at least this many prints before we step in
 RISE_NUM, RISE_DEN = 100, 100        # price must not be below the first print
 ONE_SIDE_DIV = 2                     # sells must stay under buys // 2
-ENTRY_BUDGET = 14                    # hard cap on entries over the whole run: scarcity is survival
+ENTRY_BUDGET = 40                    # hard cap on entries over the whole run: scarcity is survival
 
 LADDER = ((1_100, 1_000, 1, 2),      # +10%: sell half
           (1_300, 1_000, 1, 1))      # +30%: exit the rest
 STOP_NUM, STOP_DEN = 900, 1_000      # -10%
 TSTOP_SLOTS = 100
 
-# coin bookkeeping: mint -> [first_slot, buys, sells, first_price]
+# coin bookkeeping: mint -> [first_slot, buys, sells, first_price, buy_volume]
 seen = {}
 # open-position bookkeeping: mint -> dict(price=(num,den), slot, tier, closing)
 entry = {}
@@ -136,7 +136,8 @@ def on_batch(state, batch):
         if mint not in state.positions:
             del entry[mint]
 
-    # --- entries: fast fresh-coin momentum ---
+    # --- entries: fast fresh-coin momentum, hottest coins first ---
+    candidates = []
     for e in batch["events"]:
         mint = e["mint"]
         if e["event"] != "TradeEvent":
@@ -147,13 +148,17 @@ def on_batch(state, batch):
         price = curve_price(curve)
         v = seen.get(mint)
         if v is None:
-            seen[mint] = [slot, 1, 0, price]
+            seen[mint] = [slot, 1, 0, price, 0]
             continue
-        v[1] += 1 if e.get("is_buy") else 0
-        v[2] += 0 if e.get("is_buy") else 1
+        lam = int(e.get("sol_amount", 0) or 0)
+        if e.get("is_buy"):
+            v[1] += 1
+            v[4] += lam
+        else:
+            v[2] += 1
         if mint in state.positions or mint in entry:
             continue
-        first_slot, buys, sells, first_price = v
+        first_slot, buys, sells, first_price, vol = v
         if slot - first_slot > FRESH_SLOTS:
             continue
         if buys < MIN_BUYS or sells * ONE_SIDE_DIV >= buys:
@@ -165,14 +170,20 @@ def on_batch(state, batch):
         cap = state.max_buy_lamports(mint)
         if cap <= 0:
             continue
-        amount = min(cap, STAKE)
-        if slots > 0 and free >= amount + tx and len(orders) < caps["max_orders_per_batch"]:
-            orders.append({"side": "buy", "mint": mint, "quote_lamports": amount,
-                           "max_slippage_bps": MAX_SLIPPAGE_BPS})
-            entry[mint] = {"price": price, "slot": slot, "tier": 0, "closing": False}
-            used[0] += 1
-            free -= amount + tx
-            slots -= 1
+        candidates.append((vol, mint, min(cap, STAKE)))
+    candidates.sort(key=lambda c: (-c[0], c[1]))
+    for vol, mint, amount in candidates:
+        if used[0] >= ENTRY_BUDGET or slots <= 0:
+            break
+        if free < amount + tx or len(orders) >= caps["max_orders_per_batch"]:
+            continue
+        price = curve_price(state.curves[mint])
+        orders.append({"side": "buy", "mint": mint, "quote_lamports": amount,
+                       "max_slippage_bps": MAX_SLIPPAGE_BPS})
+        entry[mint] = {"price": price, "slot": slot, "tier": 0, "closing": False}
+        used[0] += 1
+        free -= amount + tx
+        slots -= 1
 
     return orders
 
