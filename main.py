@@ -37,13 +37,14 @@ VOL_MULT_NUM, VOL_MULT_DEN = 4, 1    # spike window volume >= 4x baseline volume
 VOL_MIN_LAMPORTS = 1_000_000_000     # spike window must carry >= 1.0 SOL of buys
 BASE_MIN_TRADES = 3                  # baseline needs at least this many buys
 
-TP1_NUM, TP1_DEN = 1_100, 1_000      # +10%
+TP1_NUM, TP1_DEN = 1_080, 1_000      # +8%
 TP2_NUM, TP2_DEN = 1_250, 1_000      # +25%
 TP3_NUM, TP3_DEN = 1_500, 1_000      # +50%
-STOP_NUM, STOP_DEN = 880, 1_000      # -12%
+STOP_NUM, STOP_DEN = 920, 1_000      # -8%
 TIME_STOP_SLOTS = 120
 
 MOM_WINDOW = 15                      # price must not be below its level MOM_WINDOW slots ago
+MAX_AGE_SLOTS = 300                  # only fresh coins: never this far past their create slot
 
 # ladder: (trigger num, trigger den, fraction num, fraction den of current balance)
 LADDER = ((TP1_NUM, TP1_DEN, 2, 5),   # sell 2/5
@@ -184,6 +185,8 @@ def on_batch(state, batch):
         # momentum gate: price not below the first observed buy, and not below
         # its level MOM_WINDOW slots ago (the drift must already be underway)
         if not ge(price, first_price) or not ge(price, prices[0][1]):
+            continue
+        if curve.created_slot is not None and slot - curve.created_slot > MAX_AGE_SLOTS:
             continue
         cap = state.max_buy_lamports(mint)
         if cap < MIN_CAP_LAMPORTS:
