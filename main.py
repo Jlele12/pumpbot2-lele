@@ -29,7 +29,7 @@ import makefun_bot  # noqa: E402  (after the sys.path line: -P leaves the script
 
 LAMPORTS = makefun_bot.LAMPORTS_PER_SOL
 STAKE = 30_000_000                   # 0.03 SOL per entry
-MIN_CAP_LAMPORTS = 30_000_000        # skip coins whose size cap keeps us below the stake
+MIN_CAP_LAMPORTS = 11_000_000        # need at least 0.011 SOL of cap: round trips must clear 0.01
 MAX_SLIPPAGE_BPS = 10_000            # curve math is exact; never refuse our own exit
 DBG = os.environ.get("BOTDBG") == "1"
 _counts = [0]*8
