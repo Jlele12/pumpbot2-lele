@@ -36,6 +36,7 @@ VOL_WINDOW = 30                      # slots in the spike window
 VOL_MULT_NUM, VOL_MULT_DEN = 4, 1    # spike window volume >= 4x baseline volume
 VOL_MIN_LAMPORTS = 800_000_000      # spike window must carry >= 0.8 SOL of buys
 BASE_MIN_TRADES = 3                  # baseline needs at least this many buys
+SPIKE_MIN_BUYS = 5                   # spike must be broad buying, not one whale print
 
 TP1_NUM, TP1_DEN = 1_080, 1_000      # +8%
 TP2_NUM, TP2_DEN = 1_250, 1_000      # +25%
@@ -45,7 +46,7 @@ TIME_STOP_SLOTS = 120
 
 MOM_WINDOW = 15                      # price must not be below its level MOM_WINDOW slots ago
 MAX_AGE_SLOTS = 250                  # only fresh coins: never this far past their create slot
-CHASE_NUM, CHASE_DEN = 140, 100      # but not more than +40% above it: never chase a vertical pump
+CHASE_NUM, CHASE_DEN = 200, 100      # but not more than +100% above it: never chase a vertical pump
 
 # ladder: (trigger num, trigger den, fraction num, fraction den of current balance)
 LADDER = ((TP1_NUM, TP1_DEN, 2, 5),   # sell 2/5
@@ -100,13 +101,15 @@ def window_volume(slot, buys):
     spike = 0
     base = 0
     base_buys = 0
+    spike_buys = 0
     for s, lam in buys:
         if s > slot - VOL_WINDOW:
             spike += lam
+            spike_buys += 1
         else:
             base += lam
             base_buys += 1
-    return spike, base, base_buys
+    return spike, base, base_buys, spike_buys
 
 
 def on_batch(state, batch):
@@ -177,8 +180,8 @@ def on_batch(state, batch):
             del prices[0]
         if mint in state.positions or mint in entry or len(buys) == 0:
             continue
-        spike, base, base_buys = window_volume(slot, buys)
-        if spike < VOL_MIN_LAMPORTS or base_buys < BASE_MIN_TRADES:
+        spike, base, base_buys, spike_buys = window_volume(slot, buys)
+        if spike < VOL_MIN_LAMPORTS or base_buys < BASE_MIN_TRADES or spike_buys < SPIKE_MIN_BUYS:
             continue
         if spike * VOL_MULT_DEN < base * VOL_MULT_NUM:
             continue
