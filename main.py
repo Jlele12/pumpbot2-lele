@@ -30,6 +30,8 @@ import makefun_bot  # noqa: E402  (after the sys.path line: -P leaves the script
 LAMPORTS = makefun_bot.LAMPORTS_PER_SOL
 STAKE = 30_000_000                   # 0.03 SOL per entry
 MAX_SLIPPAGE_BPS = 10_000            # curve math is exact; never refuse our own exit
+DBG = os.environ.get("BOTDBG") == "1"
+_counts = [0]*8
 
 FRESH_SLOTS = 60                     # enter only this soon after the coin's first trade
 MIN_BUYS = 2                         # at least this many prints before we step in
@@ -160,12 +162,16 @@ def on_batch(state, batch):
             continue
         first_slot, buys, sells, first_price, vol = v
         if slot - first_slot > FRESH_SLOTS:
+            _counts[0] += 1
             continue
         if buys < MIN_BUYS or sells * ONE_SIDE_DIV >= buys:
+            _counts[1] += 1
             continue
         if used[0] >= ENTRY_BUDGET:
+            _counts[2] += 1
             continue
         if not ge(price, mul(first_price, RISE_NUM, RISE_DEN)):
+            _counts[3] += 1
             continue
         cap = state.max_buy_lamports(mint)
         if cap <= 0:
@@ -174,8 +180,10 @@ def on_batch(state, batch):
     candidates.sort(key=lambda c: (-c[0], c[1]))
     for vol, mint, amount in candidates:
         if used[0] >= ENTRY_BUDGET or slots <= 0:
+            _counts[4] += 1
             break
         if free < amount + tx or len(orders) >= caps["max_orders_per_batch"]:
+            _counts[5] += 1
             continue
         price = curve_price(state.curves[mint])
         orders.append({"side": "buy", "mint": mint, "quote_lamports": amount,
@@ -188,5 +196,11 @@ def on_batch(state, batch):
     return orders
 
 
+def _dbg_done(state, done):
+    if DBG:
+        print("gate-blocked [stale, oneside, budget, fall, nocash, other] =", _counts,
+              "entries =", used[0], file=__import__("sys").stderr)
+
+
 if __name__ == "__main__":
-    makefun_bot.run(on_batch)
+    makefun_bot.run(on_batch, on_done=_dbg_done)
