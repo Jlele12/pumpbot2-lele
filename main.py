@@ -29,6 +29,7 @@ import makefun_bot  # noqa: E402  (after the sys.path line: -P leaves the script
 
 LAMPORTS = makefun_bot.LAMPORTS_PER_SOL
 STAKE = 30_000_000                   # 0.03 SOL per entry
+MIN_CAP_LAMPORTS = 30_000_000        # skip coins whose size cap keeps us below the stake
 MAX_SLIPPAGE_BPS = 10_000            # curve math is exact; never refuse our own exit
 DBG = os.environ.get("BOTDBG") == "1"
 _counts = [0]*8
@@ -174,7 +175,7 @@ def on_batch(state, batch):
             _counts[3] += 1
             continue
         cap = state.max_buy_lamports(mint)
-        if cap <= 0:
+        if cap < MIN_CAP_LAMPORTS:
             continue
         candidates.append((vol, mint, min(cap, STAKE)))
     candidates.sort(key=lambda c: (-c[0], c[1]))
