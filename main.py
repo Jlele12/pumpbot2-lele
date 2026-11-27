@@ -31,14 +31,15 @@ LAMPORTS = makefun_bot.LAMPORTS_PER_SOL
 STAKE = 30_000_000                   # 0.03 SOL per entry
 MAX_SLIPPAGE_BPS = 10_000            # curve math is exact; never refuse our own exit
 
-FRESH_SLOTS = 30                     # enter only this soon after the coin's first trade
-MIN_BUYS = 2                         # at least this many prints before we step in
+FRESH_SLOTS = 40                     # enter only this soon after the coin's first trade
+MIN_BUYS = 3                         # at least this many prints before we step in
 RISE_NUM, RISE_DEN = 103, 100        # price must be >= +3% over the first print
 ONE_SIDE_DIV = 2                     # sells must stay under buys // 2
+CHASE_NUM, CHASE_DEN = 160, 100      # never chase past +60% over the first print
+ENTRY_BUDGET = 25                    # hard cap on entries over the whole run: scarcity is survival
 
-LADDER = ((1_080, 1_000, 1, 3),      # +8%: sell 1/3
-          (1_200, 1_000, 1, 2),      # +20%: sell half of the rest
-          (1_500, 1_000, 1, 1))      # +50%: exit the remainder
+LADDER = ((1_100, 1_000, 1, 2),      # +10%: sell half
+          (1_300, 1_000, 1, 1))      # +30%: exit the rest
 STOP_NUM, STOP_DEN = 900, 1_000      # -10%
 TSTOP_SLOTS = 100
 
@@ -46,6 +47,7 @@ TSTOP_SLOTS = 100
 seen = {}
 # open-position bookkeeping: mint -> dict(price=(num,den), slot, tier, closing)
 entry = {}
+used = [0]                           # entries so far over the whole run
 
 
 def curve_price(curve):
@@ -157,6 +159,10 @@ def on_batch(state, batch):
             continue
         if buys < MIN_BUYS or sells * ONE_SIDE_DIV >= buys:
             continue
+        if not le(price, mul(first_price, CHASE_NUM, CHASE_DEN)):
+            continue
+        if used[0] >= ENTRY_BUDGET:
+            continue
         if not ge(price, mul(first_price, RISE_NUM, RISE_DEN)):
             continue
         cap = state.max_buy_lamports(mint)
@@ -167,6 +173,7 @@ def on_batch(state, batch):
             orders.append({"side": "buy", "mint": mint, "quote_lamports": amount,
                            "max_slippage_bps": MAX_SLIPPAGE_BPS})
             entry[mint] = {"price": price, "slot": slot, "tier": 0, "closing": False}
+            used[0] += 1
             free -= amount + tx
             slots -= 1
 
