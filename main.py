@@ -34,7 +34,7 @@ MAX_SLIPPAGE_BPS = 10_000            # curve math is exact; never refuse our own
 
 VOL_WINDOW = 30                      # slots in the spike window
 VOL_MULT_NUM, VOL_MULT_DEN = 4, 1    # spike window volume >= 4x baseline volume
-VOL_MIN_LAMPORTS = 1_000_000_000     # spike window must carry >= 1.0 SOL of buys
+VOL_MIN_LAMPORTS = 800_000_000      # spike window must carry >= 0.8 SOL of buys
 BASE_MIN_TRADES = 3                  # baseline needs at least this many buys
 
 TP1_NUM, TP1_DEN = 1_080, 1_000      # +8%
@@ -45,7 +45,7 @@ TIME_STOP_SLOTS = 120
 
 MOM_WINDOW = 15                      # price must not be below its level MOM_WINDOW slots ago
 MAX_AGE_SLOTS = 250                  # only fresh coins: never this far past their create slot
-CHASE_NUM, CHASE_DEN = 120, 100      # but not more than +20% above it: never chase a vertical pump
+CHASE_NUM, CHASE_DEN = 140, 100      # but not more than +40% above it: never chase a vertical pump
 
 # ladder: (trigger num, trigger den, fraction num, fraction den of current balance)
 LADDER = ((TP1_NUM, TP1_DEN, 2, 5),   # sell 2/5
