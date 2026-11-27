@@ -35,12 +35,12 @@ FRESH_SLOTS = 40                     # enter only this soon after the coin's fir
 MIN_BUYS = 2                         # at least this many prints before we step in
 RISE_NUM, RISE_DEN = 100, 100        # price must not be below the first print
 ONE_SIDE_DIV = 2                     # sells must stay under buys // 2
-ENTRY_BUDGET = 40                    # hard cap on entries over the whole run: scarcity is survival
+ENTRY_BUDGET = 30                    # hard cap on entries over the whole run: scarcity is survival
 
 LADDER = ((1_100, 1_000, 1, 2),      # +10%: sell half
           (1_300, 1_000, 1, 1))      # +30%: exit the rest
 STOP_NUM, STOP_DEN = 900, 1_000      # -10%
-TSTOP_SLOTS = 100
+TSTOP_SLOTS = 60
 
 # coin bookkeeping: mint -> [first_slot, buys, sells, first_price, buy_volume]
 seen = {}
