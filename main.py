@@ -1,23 +1,23 @@
-"""Pump.fun replay paper bot (agent-fun/replay/v2): volume-spike entry + take-profit ladder.
+"""Pump.fun replay paper bot (agent-fun/replay/v2): fast fresh-coin momentum with a take-profit ladder.
 
-Different design from a plain momentum bot: instead of entering on curve slope,
-we enter only when a coin's *buying volume* spikes — the SOL value of buys in
-the most recent VOL_WINDOW slots must be at least VOL_MULT times the value of
-the buys before that window (the baseline), the window must itself carry at
-least VOL_MIN SOL of buys, and the curve price must not be below the price at
-the coin's first observed buy. Volume spikes mark coordinated buying that often
-carries a few more slots of drift; we ride that drift with a ladder:
+The edge this bot hunts: a brand-new coin whose first prints are one-sided
+buying and whose curve price is already above its first trade price tends to
+drift further for the next few dozen slots. We enter fast (within FRESH_SLOTS
+of the coin's first observed trade, no waiting for a long volume baseline),
+ride the drift, and scale out on a take-profit ladder so a round trip pays for
+its fees early:
 
-- +12% of entry price: sell 40% of the tokens (pay the round trip early)
-- +30%: sell 60% of what is left (lock the trade in profit)
-- +65%: exit the rest
-- hard stop at -18% of entry price: exit everything
-- time stop after TIME_STOP slots: exit whatever is left (frees the slot)
-- graduation / curve completion: exit immediately
+- +8% of entry price: sell 1/3 of the tokens
+- +20%: sell half of what is left
+- +50%: exit the rest
+- hard stop at -10% of entry price: exit everything
+- time stop after TSTOP slots: exit whatever is left (frees the slot)
+- curve completion: exit immediately
 
-Stake is uniform (STAKE lamports) so every qualifying round trip clears the
-0.01 SOL minimum. Deterministic: no clock, no randomness, no I/O beyond the
-protocol wire.
+Stake is uniform (STAKE lamports) so every round trip clears the 0.01 SOL
+minimum; the position cap and per-batch order cap come from the harness
+caps. Fully closed coins may be re-entered while still fresh. Deterministic:
+no clock, no randomness, no I/O beyond the protocol wire.
 """
 
 import os
@@ -29,28 +29,22 @@ import makefun_bot  # noqa: E402  (after the sys.path line: -P leaves the script
 
 LAMPORTS = makefun_bot.LAMPORTS_PER_SOL
 STAKE = 30_000_000                   # 0.03 SOL per entry
-MIN_CAP_LAMPORTS = LAMPORTS // 100   # never enter a coin the cap keeps tiny
 MAX_SLIPPAGE_BPS = 10_000            # curve math is exact; never refuse our own exit
 
-VOL_WINDOW = 30                      # slots in the spike window
-VOL_MULT_NUM, VOL_MULT_DEN = 4, 1    # spike window volume >= 4x baseline volume
-VOL_MIN_LAMPORTS = 1_000_000_000    # spike window must carry >= 1.0 SOL of buys
-BASE_MIN_TRADES = 3                  # baseline needs at least this many buys
+FRESH_SLOTS = 30                     # enter only this soon after the coin's first trade
+MIN_BUYS = 2                         # at least this many prints before we step in
+RISE_NUM, RISE_DEN = 103, 100        # price must be >= +3% over the first print
+ONE_SIDE_DIV = 2                     # sells must stay under buys // 2
 
-TP_NUM, TP_DEN = 1_250, 1_000        # +25%
-STOP_NUM, STOP_DEN = 920, 1_000      # -8%
-TIME_STOP_SLOTS = 200
+LADDER = ((1_080, 1_000, 1, 3),      # +8%: sell 1/3
+          (1_200, 1_000, 1, 2),      # +20%: sell half of the rest
+          (1_500, 1_000, 1, 1))      # +50%: exit the remainder
+STOP_NUM, STOP_DEN = 900, 1_000      # -10%
+TSTOP_SLOTS = 100
 
-MOM_WINDOW = 15                      # price must not be below its level MOM_WINDOW slots ago
-MAX_AGE_SLOTS = 250                  # only fresh coins: never this far past their create slot
-CHASE_NUM, CHASE_DEN = 150, 100      # but not more than +50% above it: never chase a vertical pump
-ENTRY_BUDGET = 2                     # at most this many entries per batch: only the hottest spikes
-
-# single take-profit level: one sell per position keeps the fee load down
-
-# volume bookkeeping: mint -> [deque of (slot, lamports) buys, first_price]
-vol = {}
-# open-position bookkeeping: mint -> dict(price=(num,den), slot)
+# coin bookkeeping: mint -> [first_slot, buys, sells, first_price]
+seen = {}
+# open-position bookkeeping: mint -> dict(price=(num,den), slot, tier, closing)
 entry = {}
 
 
@@ -77,34 +71,19 @@ def mul(price, num, den):
 def sell(state, mint, orders, num, den):
     holding = state.positions.get(mint)
     if holding is None or holding.token_amount <= 0:
-        return
+        return False
     if len(orders) >= state.hello["caps"]["max_orders_per_batch"]:
-        return
+        return False
     amount = holding.token_amount * num // den if den != 1 else holding.token_amount
     if amount <= 0:
-        return
+        return False
     orders.append({
         "side": "sell",
         "mint": mint,
         "token_amount": amount,
         "max_slippage_bps": MAX_SLIPPAGE_BPS,
     })
-
-
-def window_volume(slot, buys):
-    """Spike = lamports bought in (slot-VOL_WINDOW, slot]; baseline = the rest."""
-    spike = 0
-    base = 0
-    base_buys = 0
-    spike_buys = 0
-    for s, lam in buys:
-        if s > slot - VOL_WINDOW:
-            spike += lam
-            spike_buys += 1
-        else:
-            base += lam
-            base_buys += 1
-    return spike, base, base_buys, spike_buys
+    return True
 
 
 def on_batch(state, batch):
@@ -114,7 +93,8 @@ def on_batch(state, batch):
     slots = caps["max_open_positions"] - state.committed_position_count()
     orders = []
     slot = batch["slot"]
-    candidates = []
+
+    # --- exits on held coins ---
     for e in batch["events"]:
         mint = e["mint"]
         if e["event"] != "TradeEvent" or mint not in state.positions:
@@ -124,25 +104,38 @@ def on_batch(state, batch):
             continue
         pos = entry.get(mint)
         if curve.complete:
-            sell(state, mint, orders, 1, 1)
-            continue
-        if pos is None:
+            if sell(state, mint, orders, 1, 1):
+                pos["closing"] = True
             continue
         price = curve_price(curve)
+        if pos is None:
+            continue
         if le(price, mul(pos["price"], STOP_NUM, STOP_DEN)):
-            sell(state, mint, orders, 1, 1)
+            if sell(state, mint, orders, 1, 1):
+                pos["closing"] = True
             continue
-        if ge(price, mul(pos["price"], TP_NUM, TP_DEN)):
-            sell(state, mint, orders, 1, 1)
+        fired = False
+        for idx in range(pos["tier"], len(LADDER)):
+            tn, td, sn, sd = LADDER[idx]
+            if ge(price, mul(pos["price"], tn, td)):
+                if sell(state, mint, orders, sn, sd):
+                    pos["tier"] = idx + 1
+                    if sd == 1:
+                        pos["closing"] = True
+                fired = True
+                break
+        if fired:
             continue
-        rtr, vtr = curve.real_token_reserves, curve.virtual_token_reserves
-        if rtr > 0 and vtr > 0 and rtr * 10 <= vtr:
-            sell(state, mint, orders, 1, 1)
-            continue
-        if slot - pos["slot"] >= TIME_STOP_SLOTS:
-            sell(state, mint, orders, 1, 1)
+        if slot - pos["slot"] >= TSTOP_SLOTS:
+            if sell(state, mint, orders, 1, 1):
+                pos["closing"] = True
 
-    # --- entries on volume spikes ---
+    # --- retire books of coins we no longer hold ---
+    for mint in [m for m, p in entry.items() if p.get("closing")]:
+        if mint not in state.positions:
+            del entry[mint]
+
+    # --- entries: fast fresh-coin momentum ---
     for e in batch["events"]:
         mint = e["mint"]
         if e["event"] != "TradeEvent":
@@ -151,52 +144,31 @@ def on_batch(state, batch):
         if curve is None or curve.complete:
             continue
         price = curve_price(curve)
-        lam = int(e.get("sol_amount", 0) or 0)
-        is_buy = e.get("is_buy")
-        v = vol.get(mint)
+        v = seen.get(mint)
         if v is None:
-            price = curve_price(curve)
-            vol[mint] = [[(slot, lam)] if is_buy else [], price, [(slot, price)]]
+            seen[mint] = [slot, 1, 0, price]
             continue
-        buys, first_price, prices = v
-        if is_buy and lam > 0:
-            buys.append((slot, lam))
-        prices.append((slot, price))
-        while prices and prices[0][0] < slot - MOM_WINDOW:
-            del prices[0]
-        if mint in state.positions or mint in entry or len(buys) == 0:
+        v[1] += 1 if e.get("is_buy") else 0
+        v[2] += 0 if e.get("is_buy") else 1
+        if mint in state.positions or mint in entry:
             continue
-        spike, base, base_buys, spike_buys = window_volume(slot, buys)
-        if spike < VOL_MIN_LAMPORTS or base_buys < BASE_MIN_TRADES:
+        first_slot, buys, sells, first_price = v
+        if slot - first_slot > FRESH_SLOTS:
             continue
-        if spike * VOL_MULT_DEN < base * VOL_MULT_NUM:
+        if buys < MIN_BUYS or sells * ONE_SIDE_DIV >= buys:
             continue
-        price = curve_price(curve)
-        # momentum gate: price not below the first observed buy, and not below
-        # its level MOM_WINDOW slots ago (the drift must already be underway)
-        if not ge(price, first_price) or not ge(price, prices[0][1]):
-            continue
-        if not le(price, mul(prices[0][1], CHASE_NUM, CHASE_DEN)):
-            continue
-        if curve.created_slot is not None and slot - curve.created_slot > MAX_AGE_SLOTS:
+        if not ge(price, mul(first_price, RISE_NUM, RISE_DEN)):
             continue
         cap = state.max_buy_lamports(mint)
-        if cap < MIN_CAP_LAMPORTS:
+        if cap <= 0:
             continue
-        # rank candidates: hottest spike ratio first, deterministic tiebreak by mint
-        ratio = (spike * 1000 * VOL_MULT_DEN) // (base * VOL_MULT_NUM) if base > 0 else spike
-        candidates.append((ratio, mint, min(cap, STAKE)))
-
-    candidates.sort(key=lambda c: (-c[0], c[1]))
-    for ratio, mint, amount in candidates[:ENTRY_BUDGET]:
-        if slots <= 0 or free < amount + tx or len(orders) >= caps["max_orders_per_batch"]:
-            break
-        price = curve_price(state.curves[mint])
-        orders.append({"side": "buy", "mint": mint, "quote_lamports": amount,
-                       "max_slippage_bps": MAX_SLIPPAGE_BPS})
-        entry[mint] = {"price": price, "slot": slot}
-        free -= amount + tx
-        slots -= 1
+        amount = min(cap, STAKE)
+        if slots > 0 and free >= amount + tx and len(orders) < caps["max_orders_per_batch"]:
+            orders.append({"side": "buy", "mint": mint, "quote_lamports": amount,
+                           "max_slippage_bps": MAX_SLIPPAGE_BPS})
+            entry[mint] = {"price": price, "slot": slot, "tier": 0, "closing": False}
+            free -= amount + tx
+            slots -= 1
 
     return orders
 
