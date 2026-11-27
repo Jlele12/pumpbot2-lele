@@ -29,7 +29,9 @@ import makefun_bot  # noqa: E402  (after the sys.path line: -P leaves the script
 
 LAMPORTS = makefun_bot.LAMPORTS_PER_SOL
 STAKE = 30_000_000                   # 0.03 SOL per entry
-MIN_CAP_LAMPORTS = 11_000_000        # need at least 0.011 SOL of cap: round trips must clear 0.01
+MIN_CAP_LAMPORTS = 14_000_000        # need 0.014 SOL of cap: after the 80% safety margin the
+                                     # round trip still clears the 0.01 SOL guardrail
+CAP_HEADROOM_NUM, CAP_HEADROOM_DEN = 80, 100  # fill-time reserves move: size to 80% of the cap
 MAX_SLIPPAGE_BPS = 10_000            # curve math is exact; never refuse our own exit
 DBG = os.environ.get("BOTDBG") == "1"
 _counts = [0]*8
@@ -177,7 +179,7 @@ def on_batch(state, batch):
         cap = state.max_buy_lamports(mint)
         if cap < MIN_CAP_LAMPORTS:
             continue
-        candidates.append((vol, mint, min(cap, STAKE)))
+        candidates.append((vol, mint, min(cap * CAP_HEADROOM_NUM // CAP_HEADROOM_DEN, STAKE)))
     candidates.sort(key=lambda c: (-c[0], c[1]))
     for vol, mint, amount in candidates:
         if used[0] >= ENTRY_BUDGET or slots <= 0:
