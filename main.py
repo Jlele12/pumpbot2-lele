@@ -33,29 +33,24 @@ MIN_CAP_LAMPORTS = LAMPORTS // 100   # never enter a coin the cap keeps tiny
 MAX_SLIPPAGE_BPS = 10_000            # curve math is exact; never refuse our own exit
 
 VOL_WINDOW = 30                      # slots in the spike window
-VOL_MULT_NUM, VOL_MULT_DEN = 5, 2    # spike window volume >= 2.5x baseline volume
-VOL_MIN_LAMPORTS = 600_000_000      # spike window must carry >= 0.6 SOL of buys
+VOL_MULT_NUM, VOL_MULT_DEN = 4, 1    # spike window volume >= 4x baseline volume
+VOL_MIN_LAMPORTS = 1_000_000_000    # spike window must carry >= 1.0 SOL of buys
 BASE_MIN_TRADES = 3                  # baseline needs at least this many buys
 
-TP1_NUM, TP1_DEN = 1_080, 1_000      # +8%
-TP2_NUM, TP2_DEN = 1_250, 1_000      # +25%
-TP3_NUM, TP3_DEN = 1_500, 1_000      # +50%
+TP_NUM, TP_DEN = 1_250, 1_000        # +25%
 STOP_NUM, STOP_DEN = 920, 1_000      # -8%
-TIME_STOP_SLOTS = 120
+TIME_STOP_SLOTS = 200
 
 MOM_WINDOW = 15                      # price must not be below its level MOM_WINDOW slots ago
 MAX_AGE_SLOTS = 250                  # only fresh coins: never this far past their create slot
 CHASE_NUM, CHASE_DEN = 150, 100      # but not more than +50% above it: never chase a vertical pump
 ENTRY_BUDGET = 2                     # at most this many entries per batch: only the hottest spikes
 
-# ladder: (trigger num, trigger den, fraction num, fraction den of current balance)
-LADDER = ((TP1_NUM, TP1_DEN, 2, 5),   # sell 2/5
-          (TP2_NUM, TP2_DEN, 3, 5),   # sell 3/5 of the remainder
-          (TP3_NUM, TP3_DEN, 1, 1))   # sell all
+# single take-profit level: one sell per position keeps the fee load down
 
 # volume bookkeeping: mint -> [deque of (slot, lamports) buys, first_price]
 vol = {}
-# open-position bookkeeping: mint -> dict(price=(num,den), slot, tier)
+# open-position bookkeeping: mint -> dict(price=(num,den), slot)
 entry = {}
 
 
@@ -137,16 +132,8 @@ def on_batch(state, batch):
         if le(price, mul(pos["price"], STOP_NUM, STOP_DEN)):
             sell(state, mint, orders, 1, 1)
             continue
-        # walk the ladder: fire the highest tier whose trigger we have reached
-        fired = False
-        for idx in range(pos["tier"], len(LADDER)):
-            tn, td, sn, sd = LADDER[idx]
-            if ge(price, mul(pos["price"], tn, td)):
-                sell(state, mint, orders, sn, sd)
-                pos["tier"] = len(LADDER) if sd == 1 else idx + 1
-                fired = True
-                break
-        if fired:
+        if ge(price, mul(pos["price"], TP_NUM, TP_DEN)):
+            sell(state, mint, orders, 1, 1)
             continue
         rtr, vtr = curve.real_token_reserves, curve.virtual_token_reserves
         if rtr > 0 and vtr > 0 and rtr * 10 <= vtr:
@@ -207,7 +194,7 @@ def on_batch(state, batch):
         price = curve_price(state.curves[mint])
         orders.append({"side": "buy", "mint": mint, "quote_lamports": amount,
                        "max_slippage_bps": MAX_SLIPPAGE_BPS})
-        entry[mint] = {"price": price, "slot": slot, "tier": 0}
+        entry[mint] = {"price": price, "slot": slot}
         free -= amount + tx
         slots -= 1
 
