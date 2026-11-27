@@ -33,15 +33,17 @@ MIN_CAP_LAMPORTS = LAMPORTS // 100   # never enter a coin the cap keeps tiny
 MAX_SLIPPAGE_BPS = 10_000            # curve math is exact; never refuse our own exit
 
 VOL_WINDOW = 30                      # slots in the spike window
-VOL_MULT_NUM, VOL_MULT_DEN = 3, 1    # spike window volume >= 3x baseline volume
-VOL_MIN_LAMPORTS = 400_000_000       # spike window must carry >= 0.4 SOL of buys
-BASE_MIN_TRADES = 2                  # baseline needs at least this many buys
+VOL_MULT_NUM, VOL_MULT_DEN = 4, 1    # spike window volume >= 4x baseline volume
+VOL_MIN_LAMPORTS = 1_000_000_000     # spike window must carry >= 1.0 SOL of buys
+BASE_MIN_TRADES = 3                  # baseline needs at least this many buys
 
-TP1_NUM, TP1_DEN = 1_120, 1_000      # +12%
-TP2_NUM, TP2_DEN = 1_300, 1_000      # +30%
-TP3_NUM, TP3_DEN = 1_650, 1_000      # +65%
-STOP_NUM, STOP_DEN = 820, 1_000      # -18%
-TIME_STOP_SLOTS = 200
+TP1_NUM, TP1_DEN = 1_100, 1_000      # +10%
+TP2_NUM, TP2_DEN = 1_250, 1_000      # +25%
+TP3_NUM, TP3_DEN = 1_500, 1_000      # +50%
+STOP_NUM, STOP_DEN = 880, 1_000      # -12%
+TIME_STOP_SLOTS = 120
+
+MOM_WINDOW = 15                      # price must not be below its level MOM_WINDOW slots ago
 
 # ladder: (trigger num, trigger den, fraction num, fraction den of current balance)
 LADDER = ((TP1_NUM, TP1_DEN, 2, 5),   # sell 2/5
@@ -162,11 +164,14 @@ def on_batch(state, batch):
         v = vol.get(mint)
         if v is None:
             price = curve_price(curve)
-            vol[mint] = [[(slot, lam)] if is_buy else [], price]
+            vol[mint] = [[(slot, lam)] if is_buy else [], price, [(slot, price)]]
             continue
-        buys, first_price = v
+        buys, first_price, prices = v
         if is_buy and lam > 0:
             buys.append((slot, lam))
+        prices.append((slot, price))
+        while prices and prices[0][0] < slot - MOM_WINDOW:
+            del prices[0]
         if mint in state.positions or mint in entry or len(buys) == 0:
             continue
         spike, base, base_buys = window_volume(slot, buys)
@@ -175,7 +180,9 @@ def on_batch(state, batch):
         if spike * VOL_MULT_DEN < base * VOL_MULT_NUM:
             continue
         price = curve_price(curve)
-        if not ge(price, first_price):
+        # momentum gate: price not below the first observed buy, and not below
+        # its level MOM_WINDOW slots ago (the drift must already be underway)
+        if not ge(price, first_price) or not ge(price, prices[0][1]):
             continue
         cap = state.max_buy_lamports(mint)
         if cap < MIN_CAP_LAMPORTS:
