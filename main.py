@@ -32,11 +32,10 @@ STAKE = 30_000_000                   # 0.03 SOL per entry
 MAX_SLIPPAGE_BPS = 10_000            # curve math is exact; never refuse our own exit
 
 FRESH_SLOTS = 40                     # enter only this soon after the coin's first trade
-MIN_BUYS = 3                         # at least this many prints before we step in
-RISE_NUM, RISE_DEN = 103, 100        # price must be >= +3% over the first print
+MIN_BUYS = 2                         # at least this many prints before we step in
+RISE_NUM, RISE_DEN = 100, 100        # price must not be below the first print
 ONE_SIDE_DIV = 2                     # sells must stay under buys // 2
-CHASE_NUM, CHASE_DEN = 160, 100      # never chase past +60% over the first print
-ENTRY_BUDGET = 25                    # hard cap on entries over the whole run: scarcity is survival
+ENTRY_BUDGET = 14                    # hard cap on entries over the whole run: scarcity is survival
 
 LADDER = ((1_100, 1_000, 1, 2),      # +10%: sell half
           (1_300, 1_000, 1, 1))      # +30%: exit the rest
@@ -158,8 +157,6 @@ def on_batch(state, batch):
         if slot - first_slot > FRESH_SLOTS:
             continue
         if buys < MIN_BUYS or sells * ONE_SIDE_DIV >= buys:
-            continue
-        if not le(price, mul(first_price, CHASE_NUM, CHASE_DEN)):
             continue
         if used[0] >= ENTRY_BUDGET:
             continue
