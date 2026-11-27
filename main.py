@@ -33,10 +33,9 @@ MIN_CAP_LAMPORTS = LAMPORTS // 100   # never enter a coin the cap keeps tiny
 MAX_SLIPPAGE_BPS = 10_000            # curve math is exact; never refuse our own exit
 
 VOL_WINDOW = 30                      # slots in the spike window
-VOL_MULT_NUM, VOL_MULT_DEN = 4, 1    # spike window volume >= 4x baseline volume
-VOL_MIN_LAMPORTS = 800_000_000      # spike window must carry >= 0.8 SOL of buys
+VOL_MULT_NUM, VOL_MULT_DEN = 5, 2    # spike window volume >= 2.5x baseline volume
+VOL_MIN_LAMPORTS = 600_000_000      # spike window must carry >= 0.6 SOL of buys
 BASE_MIN_TRADES = 3                  # baseline needs at least this many buys
-SPIKE_MIN_BUYS = 5                   # spike must be broad buying, not one whale print
 
 TP1_NUM, TP1_DEN = 1_080, 1_000      # +8%
 TP2_NUM, TP2_DEN = 1_250, 1_000      # +25%
@@ -46,7 +45,8 @@ TIME_STOP_SLOTS = 120
 
 MOM_WINDOW = 15                      # price must not be below its level MOM_WINDOW slots ago
 MAX_AGE_SLOTS = 250                  # only fresh coins: never this far past their create slot
-CHASE_NUM, CHASE_DEN = 200, 100      # but not more than +100% above it: never chase a vertical pump
+CHASE_NUM, CHASE_DEN = 150, 100      # but not more than +50% above it: never chase a vertical pump
+ENTRY_BUDGET = 2                     # at most this many entries per batch: only the hottest spikes
 
 # ladder: (trigger num, trigger den, fraction num, fraction den of current balance)
 LADDER = ((TP1_NUM, TP1_DEN, 2, 5),   # sell 2/5
@@ -119,8 +119,7 @@ def on_batch(state, batch):
     slots = caps["max_open_positions"] - state.committed_position_count()
     orders = []
     slot = batch["slot"]
-
-    # --- exits on held coins ---
+    candidates = []
     for e in batch["events"]:
         mint = e["mint"]
         if e["event"] != "TradeEvent" or mint not in state.positions:
@@ -181,7 +180,7 @@ def on_batch(state, batch):
         if mint in state.positions or mint in entry or len(buys) == 0:
             continue
         spike, base, base_buys, spike_buys = window_volume(slot, buys)
-        if spike < VOL_MIN_LAMPORTS or base_buys < BASE_MIN_TRADES or spike_buys < SPIKE_MIN_BUYS:
+        if spike < VOL_MIN_LAMPORTS or base_buys < BASE_MIN_TRADES:
             continue
         if spike * VOL_MULT_DEN < base * VOL_MULT_NUM:
             continue
@@ -197,14 +196,20 @@ def on_batch(state, batch):
         cap = state.max_buy_lamports(mint)
         if cap < MIN_CAP_LAMPORTS:
             continue
-        amount = min(cap, STAKE)
-        if slots > 0 and free >= amount + tx and len(orders) < caps["max_orders_per_batch"]:
-            orders.append({"side": "buy", "mint": mint, "quote_lamports": amount,
-                           "max_slippage_bps": MAX_SLIPPAGE_BPS})
-            entry[mint] = {"price": price, "slot": slot, "tier": 0}
-            free -= amount + tx
-            slots -= 1
-            del vol[mint]
+        # rank candidates: hottest spike ratio first, deterministic tiebreak by mint
+        ratio = (spike * 1000 * VOL_MULT_DEN) // (base * VOL_MULT_NUM) if base > 0 else spike
+        candidates.append((ratio, mint, min(cap, STAKE)))
+
+    candidates.sort(key=lambda c: (-c[0], c[1]))
+    for ratio, mint, amount in candidates[:ENTRY_BUDGET]:
+        if slots <= 0 or free < amount + tx or len(orders) >= caps["max_orders_per_batch"]:
+            break
+        price = curve_price(state.curves[mint])
+        orders.append({"side": "buy", "mint": mint, "quote_lamports": amount,
+                       "max_slippage_bps": MAX_SLIPPAGE_BPS})
+        entry[mint] = {"price": price, "slot": slot, "tier": 0}
+        free -= amount + tx
+        slots -= 1
 
     return orders
 
